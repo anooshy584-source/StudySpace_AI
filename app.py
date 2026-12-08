@@ -442,8 +442,8 @@ if st.button(
     if not st.session_state.sources:
         st.warning("Please upload a file or paste notes first.")
             else:
-                with st.spinner("Creating your video overview..."):
-                    script = make_overview_script(
+            with st.spinner("Creating your video overview..."):
+            script = make_overview_script(
                         provider,
                         api_key,
                         model_name
