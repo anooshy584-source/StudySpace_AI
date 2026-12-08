@@ -200,7 +200,7 @@ def create_video_bytes(script, audio_bytes):
             raise RuntimeError("Video creation failed. Please try again.")
 
         return Path(video_path).read_bytes()
-      with st.sidebar:
+with st.sidebar:
     st.header("⚙️ AI Settings")
 
     provider = st.selectbox(
