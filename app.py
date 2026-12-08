@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import textwrap
 import streamlit as st
+from pathlib import Path
 from gtts import gTTS
 from PIL import Image, ImageDraw, ImageFont
 import imageio_ffmpeg
@@ -74,7 +75,9 @@ def ask_ai(prompt, system="You are a careful study and research assistant."):
     key = st.session_state.get("api_key", "").strip()
     if not key:
         raise ValueError("Add your API key in the sidebar first.")
+
     full_prompt = f"{system}\n\nUse the supplied sources as the primary evidence. If the answer is not in the sources, clearly say so. Add source references like [S1] after supported claims. Do not invent citations.\n\n{prompt}"
+
     if provider == "Gemini":
         from google import genai
         client = genai.Client(api_key=key)
@@ -89,8 +92,8 @@ def ask_ai(prompt, system="You are a careful study and research assistant."):
         completion = client.chat.completions.create(
             model=st.session_state.get("model", "llama-3.3-70b-versatile"),
             messages=[
-                {"role":"system","content":system},
-                {"role":"user","content":full_prompt}
+                {"role": "system", "content": system},
+                {"role": "user", "content": full_prompt}
             ],
             temperature=0.3
         )
@@ -102,9 +105,7 @@ def ask_from_sources(task):
     context = source_context()
     return ask_ai(f"NOTEBOOK SOURCES:\n{context}\n\nTASK:\n{task}")
 
-
 def make_overview_script():
-    """Create a source-grounded narration script."""
     return ask_from_sources(
         "Create a clear, engaging 2-3 minute educational audio overview of the most "
         "important ideas in these sources. Use natural spoken language, explain key "
@@ -113,9 +114,7 @@ def make_overview_script():
         "sound awkward when read aloud. Use short paragraphs."
     )
 
-
 def make_audio_bytes(script, language_code):
-    """Convert narration text to an MP3 using gTTS."""
     with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as temp_audio:
         audio_path = temp_audio.name
     try:
@@ -127,9 +126,7 @@ def make_audio_bytes(script, language_code):
         except OSError:
             pass
 
-
 def create_video_bytes(script, audio_bytes):
-    """Create a simple narrated slide video from the generated overview."""
     with tempfile.TemporaryDirectory() as workdir:
         audio_path = os.path.join(workdir, "overview.mp3")
         Path(audio_path).write_bytes(audio_bytes)
@@ -138,7 +135,6 @@ def create_video_bytes(script, audio_bytes):
         if not paragraphs:
             paragraphs = [script.strip() or "StudySpace AI Overview"]
 
-        # Keep the video readable by limiting the number of slides.
         slides = []
         for paragraph in paragraphs:
             words = paragraph.split()
@@ -164,12 +160,12 @@ def create_video_bytes(script, audio_bytes):
             image = Image.new("RGB", (1280, 720), "#172554")
             draw = ImageDraw.Draw(image)
             draw.rounded_rectangle((55, 55, 1225, 665), radius=28, fill="#253b80")
-            draw.text((95, 90), "STUDYSPACE AI  |  AUDIO OVERVIEW", fill="#c7d2fe", font=small_font)
+            draw.text((95, 90), "STUDYSPACE AI | AUDIO OVERVIEW", fill="#c7d2fe", font=small_font)
 
             lines = textwrap.wrap(paragraph, width=52)
             y = 250 - (len(lines) * 18)
             for line in lines:
-                draw.text((100, y), visual_text(line), fill="white", font=font, stroke_width=0)
+                draw.text((100, y), visual_text(line), fill="white", font=font)
                 y += 42
 
             draw.text((100, 610), f"Slide {index} of {len(slides)}", fill="#c7d2fe", font=small_font)
@@ -186,7 +182,7 @@ def create_video_bytes(script, audio_bytes):
                 safe_path = image_path.replace("\\", "/").replace("'", "'\\''")
                 concat_file.write(f"file '{safe_path}'\n")
                 concat_file.write(f"duration {slide_duration:.3f}\n")
-            # The concat demuxer needs the final frame repeated.
+
             safe_last = image_paths[-1].replace("\\", "/").replace("'", "'\\''")
             concat_file.write(f"file '{safe_last}'\n")
 
@@ -198,215 +194,329 @@ def create_video_bytes(script, audio_bytes):
             "-c:a", "aac", "-b:a", "128k", "-shortest", "-movflags", "+faststart",
             video_path
         ]
+
         result = subprocess.run(command, capture_output=True, text=True)
         if result.returncode != 0 or not os.path.exists(video_path):
             raise RuntimeError("Video creation failed. Please try again.")
+
         return Path(video_path).read_bytes()
+      with st.sidebar:
+    st.header("⚙️ AI Settings")
 
+    provider = st.selectbox(
+        "AI Provider",
+        ["Gemini", "Groq"]
+    )
 
-with st.sidebar:
-    st.header("⚙️ AI settings")
-    provider = st.selectbox("AI provider", ["Gemini", "Groq"], key="provider")
-    default_model = "gemini-2.5-flash" if provider == "Gemini" else "llama-3.3-70b-versatile"
-    st.text_input("Model", value=default_model, key="model")
-    st.text_input("API key", type="password", key="api_key", help="Your key is used by this app session. Do not share it.")
-    st.caption("For deployment, use Streamlit Secrets instead of entering keys in public code.")
+    if provider == "Gemini":
+        api_key = st.text_input(
+            "Gemini API Key",
+            type="password"
+        )
+        model_name = "gemini-2.5-flash"
+    else:
+        api_key = st.text_input(
+            "Groq API Key",
+            type="password"
+        )
+        model_name = "llama-3.3-70b-versatile"
+
     st.divider()
-    st.subheader("Notebook")
-    st.write(f"**{len(st.session_state.sources)}** source(s) added")
-    if st.button("Clear notebook", use_container_width=True):
-        st.session_state.sources = []
-        st.session_state.chat = []
-        st.session_state.saved_notes = []
-        st.session_state.flashcards = []
-        st.session_state.quiz = []
-        st.session_state.overview_script = ""
-        st.session_state.audio_bytes = None
-        st.session_state.video_bytes = None
-        st.rerun()
+    st.caption("StudySpace AI — Your personal study assistant")
 
-left, main, right = st.columns([1.05, 2.2, 1.25], gap="large")
+left_col, main_col = st.columns([1, 2])
 
-with left:
-    st.subheader("📎 Sources")
-    uploads = st.file_uploader("Add documents", type=["pdf","docx","txt","md"], accept_multiple_files=True)
-    if st.button("Add uploaded files", use_container_width=True):
-        if not uploads:
-            st.info("Choose one or more files first.")
-        else:
-            existing = {s["name"] for s in st.session_state.sources}
-            added = 0
-            for file in uploads:
-                if file.name in existing: continue
+with left_col:
+    st.subheader("📂 Your Sources")
+
+    uploaded_files = st.file_uploader(
+        "Upload your study files",
+        type=["pdf", "docx", "txt", "md"],
+        accept_multiple_files=True
+    )
+
+    if uploaded_files:
+        for uploaded_file in uploaded_files:
+            file_key = uploaded_file.name
+
+            if file_key not in st.session_state.sources:
                 try:
-                    content = extract_file(file)
-                    if content.strip():
-                        st.session_state.sources.append({"name":file.name, "text":content})
-                        added += 1
+                    extracted_text = extract_file(uploaded_file)
+                    st.session_state.sources[file_key] = extracted_text
+                    st.success(f"Added: {file_key}")
                 except Exception as e:
-                    st.error(f"{file.name}: {e}")
-            st.success(f"Added {added} source(s).")
-            st.rerun()
+                    st.error(f"Could not read {file_key}: {e}")
 
-    with st.expander("Add pasted text"):
-        pasted_name = st.text_input("Source name", value="My notes")
-        pasted_text = st.text_area("Paste notes or reading material", height=130)
-        if st.button("Save pasted source"):
-            if pasted_text.strip():
-                st.session_state.sources.append({"name":pasted_name, "text":pasted_text})
-                st.success("Text source added.")
-                st.rerun()
+    pasted_text = st.text_area(
+        "Or paste your notes here",
+        height=150,
+        placeholder="Paste your study material..."
+    )
+
+    if st.button("➕ Add Pasted Text", use_container_width=True):
+        if pasted_text.strip():
+            st.session_state.sources["Pasted Notes"] = pasted_text
+            st.success("Notes added!")
 
     if st.session_state.sources:
-        for i, src in enumerate(st.session_state.sources):
-            with st.expander(f"📄 {src['name']}"):
-                st.caption(f"{len(src['text']):,} characters")
-                st.write(src["text"][:900] + ("…" if len(src["text"]) > 900 else ""))
-                if st.button("Remove", key=f"remove_{i}"):
-                    st.session_state.sources.pop(i)
-                    st.rerun()
-    else:
-        st.caption("Your uploaded sources will appear here.")
+        st.divider()
+        st.write("**Added sources:**")
+        for source_name in st.session_state.sources:
+            st.write(f"📄 {source_name}")
 
-with main:
-    tab_chat, tab_studio, tab_media, tab_notes = st.tabs(["💬 Chat", "✨ Studio", "🎧 Audio & Video", "📝 Saved notes"])
+    if st.button("🗑️ Clear All Sources", use_container_width=True):
+        st.session_state.sources = {}
+        st.rerun()
+
+
+with main_col:
+    st.subheader("📚 Study Workspace")
+
+    tab_chat, tab_studio, tab_audio = st.tabs([
+        "💬 Chat",
+        "✨ Studio",
+        "🎧 Audio & Video"
+    ])
 
     with tab_chat:
-        st.subheader("Ask your sources")
-        st.caption("Answers are instructed to use your uploaded material and cite it as [S1], [S2], etc.")
-        for msg in st.session_state.chat:
-            with st.chat_message(msg["role"]):
-                st.markdown(msg["content"])
-        question = st.chat_input("Ask a question about your sources…", disabled=not bool(st.session_state.sources))
-        if question:
-            st.session_state.chat.append({"role":"user","content":question})
-            with st.chat_message("user"): st.markdown(question)
+        st.subheader("Chat with your Sources")
+
+        for message in st.session_state.messages:
+            with st.chat_message(message["role"]):
+                st.markdown(message["content"])
+
+        user_question = st.chat_input(
+            "Ask anything about your uploaded material..."
+        )
+
+        if user_question:
+            st.session_state.messages.append({
+                "role": "user",
+                "content": user_question
+            })
+
+            with st.chat_message("user"):
+                st.markdown(user_question)
+
             with st.chat_message("assistant"):
-                with st.spinner("Reading your sources…"):
-                    try:
-                        history = "\n".join(f"{m['role']}: {m['content']}" for m in st.session_state.chat[-8:])
-                        answer = ask_from_sources(f"Recent conversation:\n{history}\n\nAnswer the latest user question: {question}")
-                        st.markdown(answer)
-                        st.session_state.chat.append({"role":"assistant","content":answer})
-                        if st.button("Save this answer as a note", key=f"save_{len(st.session_state.chat)}"):
-                            st.session_state.saved_notes.append({"title":question[:70], "body":answer})
-                            st.success("Saved to notes.")
-                    except Exception as e:
-                        st.error(str(e))
-        if not st.session_state.sources:
-            st.info("Add a PDF, Word document, text file, Markdown file, or pasted notes to begin.")
+                with st.spinner("Thinking..."):
+                    answer = ask_from_sources(
+                        user_question,
+                        provider,
+                        api_key,
+                        model_name
+                    )
+                    st.markdown(answer)
+
+            st.session_state.messages.append({
+                "role": "assistant",
+                "content": answer
+            })
+
 
     with tab_studio:
-        st.subheader("Create study materials")
-        st.caption("Every generated item is based on the notebook sources.")
-        choice = st.selectbox("Choose a tool", [
-            "Quick summary", "Study guide", "Flashcards", "Quiz (MCQs)",
-            "Mind map outline", "Research report", "Audio overview script"
-        ])
-        extra = st.text_input("Optional topic or instructions", placeholder="e.g. Focus on Chapter 2; beginner-friendly")
-        if st.button("Generate", type="primary", use_container_width=True):
-            prompts = {
-                "Quick summary": "Create a clear summary with key ideas, important terms, and a short takeaway.",
-                "Study guide": "Create an exam-ready study guide with headings, definitions, key points, and review questions.",
-                "Flashcards": "Create 10 flashcards. Return valid JSON only as an array of objects with 'question' and 'answer' fields.",
-                "Quiz (MCQs)": "Create 8 multiple-choice questions. Return valid JSON only as an array with 'question', 'options' (four strings), 'answer' (exact option text), and 'explanation'.",
-                "Mind map outline": "Create a hierarchical mind-map outline using a central topic, main branches, and sub-branches. Use indented bullets.",
-                "Research report": "Write a structured research report with title, introduction, themed sections, conclusion, and source references.",
-                "Audio overview script": "Write a lively 3-5 minute podcast-style script for two presenters explaining the most important ideas. This creates a script, not an audio recording."
-            }
-            with st.spinner("Creating your material…"):
-                try:
-                    result = ask_from_sources(prompts[choice] + (f"\nAdditional instructions: {extra}" if extra else ""))
-                    if choice == "Flashcards":
-                        try:
-                            cleaned = re.sub(r"^```(?:json)?|```$", "", result.strip(), flags=re.M).strip()
-                            st.session_state.flashcards = json.loads(cleaned)
-                            st.success("Flashcards created. Use the review controls below.")
-                        except Exception:
-                            st.warning("The AI response was not valid flashcard JSON. Showing the raw result.")
-                            st.markdown(result)
-                    elif choice == "Quiz (MCQs)":
-                        try:
-                            cleaned = re.sub(r"^```(?:json)?|```$", "", result.strip(), flags=re.M).strip()
-                            st.session_state.quiz = json.loads(cleaned)
-                            st.success("Quiz created. Answer the questions below.")
-                        except Exception:
-                            st.warning("The AI response was not valid quiz JSON. Showing the raw result.")
-                            st.markdown(result)
-                    else:
-                        st.session_state.last_output = {"title":choice, "body":result}
-                        st.markdown(result)
-                        if st.button("Save generated material", key="save_generated"):
-                            st.session_state.saved_notes.append({"title":choice, "body":result})
-                            st.success("Saved to notes.")
-                except Exception as e:
-                    st.error(str(e))
-
-        if st.session_state.flashcards:
-            st.divider()
-            st.markdown("#### 🗂️ Flashcard practice")
-            if "card_index" not in st.session_state: st.session_state.card_index = 0
-            cards = st.session_state.flashcards
-            st.session_state.card_index = min(st.session_state.card_index, len(cards)-1)
-            card = cards[st.session_state.card_index]
-            st.caption(f"Card {st.session_state.card_index+1} of {len(cards)}")
-            st.markdown(f"**Question:** {card.get('question','')}")
-            with st.expander("Reveal answer"): st.write(card.get("answer",""))
-            c1,c2 = st.columns(2)
-            if c1.button("← Previous", disabled=st.session_state.card_index==0):
-                st.session_state.card_index -= 1; st.rerun()
-            if c2.button("Next →", disabled=st.session_state.card_index>=len(cards)-1):
-                st.session_state.card_index += 1; st.rerun()
-
-        if st.session_state.quiz:
-            st.divider()
-            st.markdown("#### 🧠 Test yourself")
-            for i, q in enumerate(st.session_state.quiz):
-                st.markdown(f"**Q{i+1}. {q.get('question','')}**")
-                selected = st.radio("Choose an answer", q.get("options", []), key=f"quiz_{i}", label_visibility="collapsed")
-                if st.button("Check answer", key=f"check_{i}"):
-                    if selected == q.get("answer"):
-                        st.success("Correct!")
-                    else:
-                        st.info(f"Correct answer: {q.get('answer')}")
-                    st.caption(q.get("explanation",""))
-
-
-    with tab_media:
-        st.subheader("🎧 Audio & Video Overview")
-        st.caption("Create a spoken overview and a narrated slide video from your uploaded sources.")
-
-        language_choice = st.selectbox(
-            "Narration language",
-            ["English", "Urdu"],
-            key="overview_language"
-        )
-        language_code = "en" if language_choice == "English" else "ur"
+        st.subheader("✨ Study Tools")
 
         if not st.session_state.sources:
-            st.info("Upload at least one source first to create an overview.")
+            st.info("Upload a file or paste notes first to use Studio.")
         else:
-            if st.button("Generate Audio Overview", type="primary", use_container_width=True):
-                try:
-                    with st.spinner("Preparing your source-based narration..."):
-                        script = make_overview_script()
-                        st.session_state.overview_script = script
-                    with st.spinner("Creating audio..."):
-                        st.session_state.audio_bytes = make_audio_bytes(script, language_code)
-                    st.success("Audio overview is ready!")
-                except Exception as e:
-                    st.error(f"Could not create audio: {e}")
+            studio_choice = st.selectbox(
+                "Choose what you want to create",
+                [
+                    "Summary",
+                    "Study Guide",
+                    "Flashcards",
+                    "MCQ Quiz",
+                    "Mind Map Outline",
+                    "Research Report",
+                    "Audio Overview Script"
+                ]
+            )
 
-            if st.session_state.audio_bytes:
-                st.audio(st.session_state.audio_bytes, format="audio/mp3")
+            if st.button("Generate", use_container_width=True):
+                prompt = (
+                    f"Using the provided study material, create a {studio_choice}. "
+                    "Keep it clear, organized, and useful for a student. "
+                    "Do not add information that is not supported by the material."
+                )
+
+                with st.spinner(f"Creating your {studio_choice}..."):
+                    result = ask_ai(
+                        prompt,
+                        source_context(),
+                        provider,
+                        api_key,
+                        model_name
+                    )
+
+                st.session_state.studio_result = result
+
+            if st.session_state.studio_result:
+                st.markdown(st.session_state.studio_result)
+
                 st.download_button(
-                    "⬇️ Download Audio (MP3)",
-                    data=st.session_state.audio_bytes,
-                    file_name="studyspace_audio_overview.mp3",
-                    mime="audio/mpeg",
+                    "⬇️ Download Result",
+                    data=st.session_state.studio_result,
+                    file_name="studyspace_output.txt",
+                    mime="text/plain",
                     use_container_width=True
                 )
 
-            if st.button("Generate Video Overview", use_container_width=True):
-                try:
-                    with st.spinner("Preparing narration and sl
+
+    with tab_audio:
+        st.subheader("🎧 Audio Overview")
+
+        st.write(
+            "Turn your study material into an audio explanation "
+            "that you can listen to."
+        )
+
+        audio_language = st.selectbox(
+            "Choose audio language",
+            ["English", "Urdu"],
+            key="audio_language"
+        )
+
+        language_code = (
+            "ur" if audio_language == "Urdu" else "en"
+        )
+
+        if st.button(
+            "🎙️ Generate Audio Overview",
+            use_container_width=True
+        ):
+            if not st.session_state.sources:
+                st.warning("Please upload a file or paste notes first.")
+            else:
+                with st.spinner("Preparing your audio overview..."):
+                    script = make_overview_script(
+                        provider,
+                        api_key,
+                        model_name
+                    )
+
+                    if script:
+                        st.session_state.audio_script = script
+
+                        try:
+                            audio_data = make_audio_bytes(
+                                script,
+                                language_code
+                            )
+                            st.session_state.audio_data = audio_data
+                            st.success("Your audio overview is ready!")
+                        except Exception as e:
+                            st.error(f"Audio generation failed: {e}")
+
+        if st.session_state.audio_data:
+            st.markdown("### 🔊 Listen to your Audio Overview")
+
+            st.audio(
+                st.session_state.audio_data,
+                format="audio/mp3"
+            )
+
+            st.download_button(
+                "⬇️ Download Audio (MP3)",
+                data=st.session_state.audio_data,
+                file_name="studyspace_audio.mp3",
+                mime="audio/mpeg",
+                use_container_width=True
+            )
+
+        if st.session_state.audio_script:
+            with st.expander("View Audio Script"):
+                st.write(st.session_state.audio_script)
+
+        st.divider()
+
+        st.subheader("🎬 Video Overview")
+
+        st.write(
+            "Create a simple narrated slide video from your study material."
+        )
+              if st.button(
+            "🎬 Generate Video Overview",
+            use_container_width=True
+        ):
+            if not st.session_state.sources:
+                st.warning("Please upload a file or paste notes first.")
+            else:
+                with st.spinner("Creating your video overview..."):
+                    script = make_overview_script(
+                        provider,
+                        api_key,
+                        model_name
+                    )
+
+                    if script:
+                        try:
+                            audio_data = make_audio_bytes(
+                                script,
+                                language_code
+                            )
+
+                            video_data = create_video_bytes(
+                                script,
+                                audio_data
+                            )
+
+                            st.session_state.video_data = video_data
+                            st.success("Your video overview is ready!")
+
+                        except Exception as e:
+                            st.error(f"Video generation failed: {e}")
+
+        if st.session_state.video_data:
+            st.markdown("### 🎥 Your Video Overview")
+
+            st.video(st.session_state.video_data)
+
+            st.download_button(
+                "⬇️ Download Video (MP4)",
+                data=st.session_state.video_data,
+                file_name="studyspace_video.mp4",
+                mime="video/mp4",
+                use_container_width=True
+            )
+
+
+    st.divider()
+
+    st.subheader("📝 Saved Notes")
+
+    saved_note = st.text_area(
+        "Write or save your study notes",
+        height=150,
+        placeholder="Write your important points here..."
+    )
+
+    if st.button("💾 Save Note", use_container_width=True):
+        if saved_note.strip():
+            st.session_state.saved_notes.append(saved_note)
+            st.success("Note saved!")
+
+    if st.session_state.saved_notes:
+        st.markdown("### Your Saved Notes")
+
+        for index, note in enumerate(
+            st.session_state.saved_notes,
+            start=1
+        ):
+            with st.expander(f"Note {index}"):
+                st.write(note)
+
+                st.download_button(
+                    "Download this note",
+                    data=note,
+                    file_name=f"studyspace_note_{index}.txt",
+                    mime="text/plain",
+                    key=f"download_note_{index}"
+                )
+
+
+st.divider()
+
+st.caption(
+    "StudySpace AI | Learn smarter, study better. 📚"
+)
