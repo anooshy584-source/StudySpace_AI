@@ -2,7 +2,16 @@ import os
 import io
 import json
 import re
+import subprocess
+import tempfile
+import textwrap
 import streamlit as st
+from gtts import gTTS
+from PIL import Image, ImageDraw, ImageFont
+import imageio_ffmpeg
+from mutagen.mp3 import MP3
+import arabic_reshaper
+from bidi.algorithm import get_display
 from pypdf import PdfReader
 from docx import Document
 
@@ -25,6 +34,9 @@ if "chat" not in st.session_state: st.session_state.chat = []
 if "saved_notes" not in st.session_state: st.session_state.saved_notes = []
 if "flashcards" not in st.session_state: st.session_state.flashcards = []
 if "quiz" not in st.session_state: st.session_state.quiz = []
+if "overview_script" not in st.session_state: st.session_state.overview_script = ""
+if "audio_bytes" not in st.session_state: st.session_state.audio_bytes = None
+if "video_bytes" not in st.session_state: st.session_state.video_bytes = None
 
 st.markdown("""
 <div class="hero">
@@ -90,6 +102,108 @@ def ask_from_sources(task):
     context = source_context()
     return ask_ai(f"NOTEBOOK SOURCES:\n{context}\n\nTASK:\n{task}")
 
+
+def make_overview_script():
+    """Create a source-grounded narration script."""
+    return ask_from_sources(
+        "Create a clear, engaging 2-3 minute educational audio overview of the most "
+        "important ideas in these sources. Use natural spoken language, explain key "
+        "terms simply, and do not add facts that are not supported by the sources. "
+        "Do not include stage directions, markdown tables, or citations that would "
+        "sound awkward when read aloud. Use short paragraphs."
+    )
+
+
+def make_audio_bytes(script, language_code):
+    """Convert narration text to an MP3 using gTTS."""
+    with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as temp_audio:
+        audio_path = temp_audio.name
+    try:
+        gTTS(text=script, lang=language_code, slow=False).save(audio_path)
+        return Path(audio_path).read_bytes()
+    finally:
+        try:
+            os.remove(audio_path)
+        except OSError:
+            pass
+
+
+def create_video_bytes(script, audio_bytes):
+    """Create a simple narrated slide video from the generated overview."""
+    with tempfile.TemporaryDirectory() as workdir:
+        audio_path = os.path.join(workdir, "overview.mp3")
+        Path(audio_path).write_bytes(audio_bytes)
+
+        paragraphs = [p.strip() for p in re.split(r"\n+", script) if p.strip()]
+        if not paragraphs:
+            paragraphs = [script.strip() or "StudySpace AI Overview"]
+
+        # Keep the video readable by limiting the number of slides.
+        slides = []
+        for paragraph in paragraphs:
+            words = paragraph.split()
+            for start in range(0, len(words), 42):
+                slides.append(" ".join(words[start:start + 42]))
+        slides = slides[:12] or ["StudySpace AI Overview"]
+
+        try:
+            font = ImageFont.truetype("DejaVuSans.ttf", 30)
+            small_font = ImageFont.truetype("DejaVuSans.ttf", 22)
+        except OSError:
+            font = ImageFont.load_default()
+            small_font = font
+
+        def visual_text(value):
+            try:
+                return get_display(arabic_reshaper.reshape(value))
+            except Exception:
+                return value
+
+        image_paths = []
+        for index, paragraph in enumerate(slides, start=1):
+            image = Image.new("RGB", (1280, 720), "#172554")
+            draw = ImageDraw.Draw(image)
+            draw.rounded_rectangle((55, 55, 1225, 665), radius=28, fill="#253b80")
+            draw.text((95, 90), "STUDYSPACE AI  |  AUDIO OVERVIEW", fill="#c7d2fe", font=small_font)
+
+            lines = textwrap.wrap(paragraph, width=52)
+            y = 250 - (len(lines) * 18)
+            for line in lines:
+                draw.text((100, y), visual_text(line), fill="white", font=font, stroke_width=0)
+                y += 42
+
+            draw.text((100, 610), f"Slide {index} of {len(slides)}", fill="#c7d2fe", font=small_font)
+            image_path = os.path.join(workdir, f"slide_{index:02d}.png")
+            image.save(image_path)
+            image_paths.append(image_path)
+
+        audio_duration = max(MP3(audio_path).info.length, 1.0)
+        slide_duration = audio_duration / len(image_paths)
+
+        concat_path = os.path.join(workdir, "slides.txt")
+        with open(concat_path, "w", encoding="utf-8") as concat_file:
+            for image_path in image_paths:
+                safe_path = image_path.replace("\\", "/").replace("'", "'\\''")
+                concat_file.write(f"file '{safe_path}'\n")
+                concat_file.write(f"duration {slide_duration:.3f}\n")
+            # The concat demuxer needs the final frame repeated.
+            safe_last = image_paths[-1].replace("\\", "/").replace("'", "'\\''")
+            concat_file.write(f"file '{safe_last}'\n")
+
+        video_path = os.path.join(workdir, "studyspace_overview.mp4")
+        ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+        command = [
+            ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", concat_path,
+            "-i", audio_path, "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "128k", "-shortest", "-movflags", "+faststart",
+            video_path
+        ]
+        result = subprocess.run(command, capture_output=True, text=True)
+        if result.returncode != 0 or not os.path.exists(video_path):
+            raise RuntimeError("Video creation failed. Please try again.")
+        return Path(video_path).read_bytes()
+
+
 with st.sidebar:
     st.header("⚙️ AI settings")
     provider = st.selectbox("AI provider", ["Gemini", "Groq"], key="provider")
@@ -106,6 +220,9 @@ with st.sidebar:
         st.session_state.saved_notes = []
         st.session_state.flashcards = []
         st.session_state.quiz = []
+        st.session_state.overview_script = ""
+        st.session_state.audio_bytes = None
+        st.session_state.video_bytes = None
         st.rerun()
 
 left, main, right = st.columns([1.05, 2.2, 1.25], gap="large")
@@ -152,7 +269,7 @@ with left:
         st.caption("Your uploaded sources will appear here.")
 
 with main:
-    tab_chat, tab_studio, tab_notes = st.tabs(["💬 Chat", "✨ Studio", "📝 Saved notes"])
+    tab_chat, tab_studio, tab_media, tab_notes = st.tabs(["💬 Chat", "✨ Studio", "🎧 Audio & Video", "📝 Saved notes"])
 
     with tab_chat:
         st.subheader("Ask your sources")
@@ -254,38 +371,42 @@ with main:
                         st.info(f"Correct answer: {q.get('answer')}")
                     st.caption(q.get("explanation",""))
 
-    with tab_notes:
-        st.subheader("Saved notebook notes")
-        if not st.session_state.saved_notes:
-            st.info("Save chat answers or generated study materials to keep them here.")
-        for i, note in enumerate(st.session_state.saved_notes):
-            with st.expander(note["title"]):
-                st.markdown(note["body"])
-                if st.button("Delete note", key=f"delnote_{i}"):
-                    st.session_state.saved_notes.pop(i)
-                    st.rerun()
 
-with right:
-    st.subheader("🧭 Notebook overview")
-    st.markdown('<div class="panel">', unsafe_allow_html=True)
-    st.metric("Sources", len(st.session_state.sources))
-    st.metric("Saved notes", len(st.session_state.saved_notes))
-    st.markdown('</div>', unsafe_allow_html=True)
-    st.markdown("#### Quick prompts")
-    quick_prompts = [
-        "Summarize all sources in simple language.",
-        "What are the most important exam points?",
-        "Explain difficult terms with examples.",
-        "Compare the main ideas across sources."
-    ]
-    for i, q in enumerate(quick_prompts):
-        if st.button(q, key=f"quick_{i}", use_container_width=True):
-            st.session_state.chat.append({"role":"user","content":q})
-            try:
-                a = ask_from_sources(q)
-                st.session_state.chat.append({"role":"assistant","content":a})
-            except Exception as e:
-                st.error(str(e))
-            st.rerun()
-    st.divider()
-    st.caption("AI can make mistakes. Verify important answers against your original sources.")
+    with tab_media:
+        st.subheader("🎧 Audio & Video Overview")
+        st.caption("Create a spoken overview and a narrated slide video from your uploaded sources.")
+
+        language_choice = st.selectbox(
+            "Narration language",
+            ["English", "Urdu"],
+            key="overview_language"
+        )
+        language_code = "en" if language_choice == "English" else "ur"
+
+        if not st.session_state.sources:
+            st.info("Upload at least one source first to create an overview.")
+        else:
+            if st.button("Generate Audio Overview", type="primary", use_container_width=True):
+                try:
+                    with st.spinner("Preparing your source-based narration..."):
+                        script = make_overview_script()
+                        st.session_state.overview_script = script
+                    with st.spinner("Creating audio..."):
+                        st.session_state.audio_bytes = make_audio_bytes(script, language_code)
+                    st.success("Audio overview is ready!")
+                except Exception as e:
+                    st.error(f"Could not create audio: {e}")
+
+            if st.session_state.audio_bytes:
+                st.audio(st.session_state.audio_bytes, format="audio/mp3")
+                st.download_button(
+                    "⬇️ Download Audio (MP3)",
+                    data=st.session_state.audio_bytes,
+                    file_name="studyspace_audio_overview.mp3",
+                    mime="audio/mpeg",
+                    use_container_width=True
+                )
+
+            if st.button("Generate Video Overview", use_container_width=True):
+                try:
+                    with st.spinner("Preparing narration and sl
