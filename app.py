@@ -433,14 +433,14 @@ with main_col:
         st.subheader("🎬 Video Overview")
 
         st.write(
-            "Create a simple narrated slide video from your study material."
-        )
-              if st.button(
-            "🎬 Generate Video Overview",
-            use_container_width=True
-        ):
-            if not st.session_state.sources:
-                st.warning("Please upload a file or paste notes first.")
+    "Create a simple narrated slide video from your study mater..."
+)
+if st.button(
+    "Generate Video Overview",
+    use_container_width=True
+):
+    if not st.session_state.sources:
+        st.warning("Please upload a file or paste notes first.")
             else:
                 with st.spinner("Creating your video overview..."):
                     script = make_overview_script(
